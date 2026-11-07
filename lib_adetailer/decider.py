@@ -243,6 +243,26 @@ class ServerLauncher:
 launcher = ServerLauncher()
 
 
+def region_question(region: Region) -> dict[str, Any]:
+    """Step-1 question for one region. A fine-tuned checkpoint is trained on exactly this text."""
+    return {
+        "type": "noul",
+        "instructions": "This is a text-to-image prompt (booru tags). Will the generated "
+                        f"image clearly show {region.description}?",
+    }
+
+
+def tag_question(chosen: Iterable[Region]) -> dict[str, Any]:
+    """Step-2 question: which of the chosen regions (or none) one tag describes."""
+    criteria = {r.key: r.description for r in chosen}
+    criteria["none"] = "the whole image, character identity, pose, setting, style or quality"
+    return {
+        "type": "choice",
+        "instructions": "Which body part or item does this image tag describe?",
+        "criteria": criteria,
+    }
+
+
 class DecisionModelDecider:
     """Two typed-decision steps over a System One client.
 
@@ -260,24 +280,14 @@ class DecisionModelDecider:
         scores, notes = {}, []
         for i in range(0, len(regions), self.chunk):
             group = regions[i:i + self.chunk]
-            questions = {r.key: {
-                "type": "noul",
-                "instructions": "This is a text-to-image prompt (booru tags). Will the generated "
-                                f"image clearly show {r.description}?",
-            } for r in group}
+            questions = {r.key: region_question(r) for r in group}
             res = self.client.run([state], questions)[0]
             notes += [f"truncated: {q}" for q in res.get("usage", {}).get("truncated_questions", [])]
             scores.update({k: float(v["noul"]) for k, v in res["answers"].items()})
         return scores, notes
 
     def assign_tags(self, tags: list[str], chosen: list[Region]) -> dict[str, list[str]]:
-        criteria = {r.key: r.description for r in chosen}
-        criteria["none"] = "the whole image, character identity, pose, setting, style or quality"
-        question = {"region": {
-            "type": "choice",
-            "instructions": "Which body part or item does this image tag describe?",
-            "criteria": criteria,
-        }}
+        question = {"region": tag_question(chosen)}
         by_region: dict[str, list[str]] = {r.key: [] for r in chosen}
         for tag, res in zip(tags, self.client.run(tags, question)):
             pick = res["answers"]["region"]["choice"]
