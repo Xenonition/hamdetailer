@@ -1187,7 +1187,7 @@ def create_advanced_tab(model_mapping: dict[str, str], send_sources: list | tupl
     def _uicfg(key, default):
         return _ui_cfg.get(key, default)
 
-    _def_steps = 25
+    _def_steps = 32
     _def_cfg = 5.0
     _def_width = int(_uicfg("txt2img/Width/value", 512))
     _def_height = int(_uicfg("txt2img/Height/value", 512))
