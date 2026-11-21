@@ -235,11 +235,21 @@ Neo's `ultralytics_predict` (in `lib_adetailer/detection/ultralytics.py`) loads 
 | Sampler | Euler a | Hardcoded |
 | Scheduler | Automatic | Hardcoded |
 | Padding | 32 | Hardcoded |
+| Padding as a multiple (`ad_padding_factor`) | 0 = off | Settings > ADetailer; replaces the px padding in ADetailer and ADetailer+ |
 | BBox Match | Strict | Hardcoded |
 | Denoising | 0.4 | Per-pass default |
 | Mask Blur | 4 | Per-pass default |
 | Dilate | 4 | Per-pass default |
 | Styles | ["Illustrious", "style"] | Hardcoded |
+
+## Padding as a multiple (`ad_padding_factor`)
+
+A global setting (Settings > ADetailer), so no UI arg lists change. Above 1, each mask's padding is
+`padding_for_factor` (`lib_adetailer/opts.py`): crop = N x the mask's box by area, like ComfyUI
+Impact's crop_factor, capped so the crop (after WebUI widens it to the redraw's aspect ratio)
+takes no more source pixels than the redraw size. `factor_padding` applies it and prints
+`[ADetailer] padding xN: mask box WxH -> P px`. Tests (no WebUI):
+`uv run --no-project --with numpy --with pillow python tests/test_padding_factor.py`.
 
 ## Common Pitfalls
 

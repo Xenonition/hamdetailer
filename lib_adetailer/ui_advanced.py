@@ -112,7 +112,7 @@ from lib_adetailer import __version__, decider, mediapipe_predict, ultralytics_p
 from lib_adetailer.args import INPAINT_BBOX_MATCH_MODES, InpaintBBoxMatchMode
 from lib_adetailer.detection.common import PredictOutput, color_for_label
 from lib_adetailer.mask import dilate_erode, mask_merge
-from lib_adetailer.opts import OptimalCropSize
+from lib_adetailer.opts import OptimalCropSize, factor_padding
 from lib_adetailer.utils import ensure_pil_image
 
 MAX_DETECTIONS = 8
@@ -1031,7 +1031,9 @@ def _process_all(detection_state: dict | None, passes_state: list | None, *args)
             det_width, det_height = OptimalCropSize.free(width, height, bbox)
         if (det_width, det_height) != (width, height):
             print(f"[ADetailer+] bbox match {width}x{height} -> {det_width}x{det_height}")
-        print(f"[ADetailer+] Inpainting {det_width}x{det_height}, steps={steps}, cfg={cfg}, sampler={sampler}, scheduler={scheduler}, padding={padding}")
+        pass_padding = factor_padding(mask, padding, det_width, det_height,
+                                      shared.opts.data.get("ad_padding_factor", 0), "ADetailer+")
+        print(f"[ADetailer+] Inpainting {det_width}x{det_height}, steps={steps}, cfg={cfg}, sampler={sampler}, scheduler={scheduler}, padding={pass_padding}")
 
         try:
             i2i = StableDiffusionProcessingImg2Img(
@@ -1045,7 +1047,7 @@ def _process_all(detection_state: dict | None, passes_state: list | None, *args)
                 mask_blur=m_blur,
                 inpainting_fill=1,
                 inpaint_full_res=True,
-                inpaint_full_res_padding=padding,
+                inpaint_full_res_padding=pass_padding,
                 inpainting_mask_invert=0,
                 prompt=prompt,
                 negative_prompt=neg_prompt,

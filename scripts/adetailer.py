@@ -37,7 +37,7 @@ from lib_adetailer.mask import (
     mask_preprocess,
     sort_bboxes,
 )
-from lib_adetailer.opts import OptimalCropSize, dynamic_denoise_strength
+from lib_adetailer.opts import OptimalCropSize, dynamic_denoise_strength, factor_padding
 from lib_adetailer import style_picker_hook
 from lib_adetailer.ui import WebuiInfo, adui, ordinal, suffix
 from lib_adetailer.utils import ensure_pil_image, print
@@ -656,6 +656,11 @@ class AfterDetailerScript(scripts.Script):
                 p2.width, p2.height, pred.bboxes[j]
             )
 
+        p2.inpaint_full_res_padding = factor_padding(
+            p2.image_mask, args.ad_inpaint_only_masked_padding, p2.width, p2.height,
+            opts.data.get("ad_padding_factor", 0), "ADetailer"
+        )
+
     def process(self, p: "P", *args):
         if getattr(p, "_ad_disabled", False):
             return
@@ -980,6 +985,20 @@ def on_ui_settings():
         .info("Smaller areas get higher denoising, vice versa")
         .info('Maximum denoising strength is set by "Inpaint denoising strength"')
         .info("0 = disabled; 1 = linear; 2 - 4 = recommended"),
+    )
+
+    shared.opts.add_option(
+        "ad_padding_factor",
+        shared.OptionInfo(
+            default=0,
+            label="Padding as a multiple of the detection (crop = N x the masked area)",
+            component=gr.Slider,
+            component_args={"minimum": 0, "maximum": 4, "step": 0.1},
+            **args,
+        )
+        .info("0 = off (use the px padding); 1.5 - 3 = typical; ComfyUI's crop_factor")
+        .info("capped so the crop takes no more pixels than the redraw: big faces get less context, never a shrink")
+        .info("applies to ADetailer and ADetailer+ (replaces their px padding)"),
     )
 
     shared.opts.add_option(
