@@ -442,6 +442,9 @@ def _run_detection(
     if image is None:
         return empty
 
+    # Read before the RGB conversion; carried into the output's metadata by _process_all.
+    source_info = _source_infotext(image)
+
     # Everything below can touch external model code / image IO that may raise.
     # On any uncaught failure, fall back to the ``empty`` payload (with a bare
     # overlay if we got far enough) so the detect button's trailing ``.then()``
@@ -520,6 +523,7 @@ def _run_detection(
         # to re-encode the source image.
         state = {
             "source": np.array(image),
+            "source_info": source_info,
             "width": image.width,
             "height": image.height,
             "data_uri": _img_to_data_uri(image),
@@ -856,6 +860,34 @@ def _prompt_from_image(img) -> str:
     return params.get("Prompt", "")
 
 
+def _source_infotext(img) -> str:
+    """Raw generation info embedded in the input image ("" if none or unreadable)."""
+    try:
+        from modules import images
+        from modules.infotext_utils import image_from_url_text
+
+        if img is not None and not isinstance(img, Image.Image):
+            img = image_from_url_text(img)
+        return (images.read_info_from_image(img)[0] or "") if img is not None else ""
+    except Exception:
+        return ""
+
+
+def _merge_infotext(source_info: str, adp_info: str) -> str:
+    """The source image's infotext with ADetailer+'s run appended as one quoted parameter.
+
+    Keeps the original prompt/model/LoRAs readable by PNG Info, IIB and Send to Immich.
+    """
+    source_info = (source_info or "").rstrip()
+    if not source_info:
+        return adp_info
+    quoted = '"' + adp_info.replace('"', '\\"') + '"'
+    last = source_info.rsplit("\n", 1)[-1]
+    if "Steps:" in last:
+        return f"{source_info}, ADetailer+: {quoted}"
+    return f"{source_info}\nADetailer+: {quoted}"
+
+
 def _first_gallery_image(gallery_images):
     if not gallery_images:
         return None
@@ -958,7 +990,7 @@ def _process_all(detection_state: dict | None, passes_state: list | None, *args)
     from modules.shared import opts
 
     if detection_state is None or not passes_state:
-        return None, "\u26a0  Run detection and confirm passes first."
+        return None, "\u26a0  Run detection and confirm passes first.", ""
 
     N = MAX_PASSES
     enables = args[0 * N : 1 * N]
@@ -981,7 +1013,7 @@ def _process_all(detection_state: dict | None, passes_state: list | None, *args)
     style_picker_slots = args[c + 9 :]
 
     if shared.sd_model is None:
-        return None, "\u26a0  No Stable Diffusion model loaded."
+        return None, "\u26a0  No Stable Diffusion model loaded.", ""
 
     source = Image.fromarray(detection_state["source"])
     n_passes = min(len(passes_state), N)
@@ -1115,15 +1147,17 @@ def _process_all(detection_state: dict | None, passes_state: list | None, *args)
         status += " \u26a0 Failed: " + "; ".join(failures)
 
     # Save final composited image into img2img output folder
+    info = ""
     if done > 0 and working is not None:
         try:
-            info = (
+            adp_info = (
                 "ADetailer+ "
                 f"v{__version__}, passes: {done}/{n_passes}, "
                 f"size: {width}x{height}, sampler: {sampler}, "
                 f"scheduler: {scheduler}, steps: {steps}, cfg: {cfg}, "
                 f"bbox_match: {bbox_match}"
             )
+            info = _merge_infotext(detection_state.get("source_info", ""), adp_info)
             saved_path, _ = images.save_image(
                 image=working,
                 path=outpath,
@@ -1139,7 +1173,7 @@ def _process_all(detection_state: dict | None, passes_state: list | None, *args)
         except Exception as e:
             print(f"[-] ADetailer+: Failed to save output image: {e}")
 
-    return working, status
+    return working, status, info
 
 
 # ---------------------------------------------------------------------------
@@ -1196,7 +1230,7 @@ def create_advanced_tab(model_mapping: dict[str, str], send_sources: list | tupl
     _def_sampler = "Euler a"
     _def_scheduler = "Automatic"
 
-    def _save_output(image):
+    def _save_output(image, info=""):
         """Save the current output image to the configured save dir."""
         if image is None:
             return gr.update(visible=False), "<p>No image to save.</p>"
@@ -1207,6 +1241,7 @@ def create_advanced_tab(model_mapping: dict[str, str], send_sources: list | tupl
         fullfn, _ = modules.images.save_image(
             image, path, "adetailer-plus",
             extension=_opts.samples_format,
+            info=info or None,
         )
         return (
             gr.update(value=[fullfn], visible=True),
@@ -1523,6 +1558,9 @@ def create_advanced_tab(model_mapping: dict[str, str], send_sources: list | tupl
                                             object_fit="contain",
                                             type="pil",
                                         )
+                                        # Infotext of the shown output (source image's + ADetailer+ run);
+                                        # read by Save and by other extensions (Send to Immich).
+                                        output_info = gr.Textbox(visible=False, elem_id="ad_adv_generation_info")
 
                                     with gr.Row(elem_id="ad_adv_image_buttons", elem_classes="image-buttons"):
                                         reuse_btn = ToolButton(
@@ -1717,9 +1755,9 @@ def create_advanced_tab(model_mapping: dict[str, str], send_sources: list | tupl
         # -- Processing -------------------------------------------------
 
         def _process_and_wrap(det_state, passes, *args):
-            result_img, status = _process_all(det_state, passes, *args)
+            result_img, status, info = _process_all(det_state, passes, *args)
             gallery_val = [result_img] if result_img is not None else []
-            return gallery_val, f"<p>{status}</p>" if status else ""
+            return gallery_val, f"<p>{status}</p>" if status else "", info
 
         process_inputs = (
             [detection_state, passes_state]
@@ -1750,7 +1788,7 @@ def create_advanced_tab(model_mapping: dict[str, str], send_sources: list | tupl
         ).then(
             fn=_process_and_wrap,
             inputs=process_inputs,
-            outputs=[output_gallery, html_log],
+            outputs=[output_gallery, html_log, output_info],
         ).then(
             fn=lambda: gr.update(value="Process All Passes", interactive=True),
             inputs=None,
@@ -1763,16 +1801,16 @@ def create_advanced_tab(model_mapping: dict[str, str], send_sources: list | tupl
 
         # -- Save button ------------------------------------------------
 
-        def _save_from_gallery(gallery_images):
+        def _save_from_gallery(gallery_images, info):
             if not gallery_images:
                 return gr.update(visible=False), "<p>No image to save.</p>"
             first = gallery_images[0]
             img = first[0] if isinstance(first, (list, tuple)) else first
-            return _save_output(img)
+            return _save_output(img, info)
 
         save_btn.click(
             fn=_save_from_gallery,
-            inputs=[output_gallery],
+            inputs=[output_gallery, output_info],
             outputs=[download_files, html_log],
         )
 
