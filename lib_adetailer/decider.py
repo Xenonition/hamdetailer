@@ -320,10 +320,12 @@ class DecisionModelDecider:
 # A sub-region's crop sits inside its parent's, so the parent pass gets its tags too.
 PARENT = {"eyes": "face", "mouth": "face", "hair": "face", "nipples": "breasts",
           "pubic_hair": "female_genitals", "anus": "butt"}
-# Who is in the picture: every pass redraws its crop blind, so each one needs these.
-_SUBJECT_RE = re.compile(
-    r"^(?:\d\+?(?:girl|boy|other)s?|solo|solo focus|male focus|female focus|multiple (?:girls|boys)"
-    r"|mature (?:female|male)|otoko no ko|old (?:man|woman))$")
+# What the subject looks like: every pass redraws its crop blind, so each one needs these.
+_SUBJECT_RE = re.compile(r"^(?:mature (?:female|male)|otoko no ko|old (?:man|woman))$")
+# How many people / who is in focus: meaningless inside a crop (and "2girls" invites a second
+# face), so these are dropped from every pass, even when the decider picked them.
+_COUNT_RE = re.compile(
+    r"^(?:\d\+?(?:girl|boy|other)s?|solo|solo focus|male focus|female focus|multiple (?:girls|boys))$")
 _HAIR_RE = re.compile(r"\bhair|\bbangs\b|\bponytail|\btwintails|\bbraid|\bahoge\b|\bsidelocks\b")
 _NOT_HEAD_HAIR = ("pubic hair", "armpit hair", "body hair", "chest hair", "leg hair", "hairy")
 _LORA_CALL_RE = re.compile(r"<(?:lora|lyco):([^:>]+)(?::[^>]*)?>", re.I)
@@ -456,7 +458,8 @@ def apply_rules(result: Suggestions, prompt: str, available: Iterable[str],
 
     * a suggested sub-region pulls in its parent (eyes -> face), and the parent pass gets the
       sub-region's tags; hair tags go to the face pass;
-    * subject tags (1girl, solo, mature female, …) and Danbooru artist tags go to every pass;
+    * appearance tags (mature female, otoko no ko, …) and Danbooru artist tags go to every pass;
+      count/focus tags (1girl, 2girls, solo, …) are removed from every pass;
     * Danbooru character tags, character LoRAs and those LoRAs' trigger words go to the face pass.
       Other LoRAs (style, concept, unknown) go nowhere.
     """
@@ -501,6 +504,7 @@ def apply_rules(result: Suggestions, prompt: str, available: Iterable[str],
     add("face", lora_calls, front=True)
     for region in items:
         add(region, every, front=True)
+        items[region].tags = [t for t in items[region].tags if not _COUNT_RE.match(t.lower())]
 
     ordered = [items[s.region] for s in result.items] + [s for k, s in items.items()
                                                           if k not in {x.region for x in result.items}]

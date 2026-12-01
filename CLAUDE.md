@@ -153,8 +153,8 @@ so the three flat return lists are unchanged).
   `ad_plus_decider*` settings (Settings → ADetailer). A failing server falls back to keywords.
 - `apply_rules` runs after either decider (fixed routing, not learned): a suggested sub-region
   pulls in its parent (`PARENT`: eyes/mouth/hair → face, nipples → breasts, …) and the parent
-  pass gets its tags; hair tags → face; subject tags (1girl, solo, …) and Danbooru artist tags →
-  every pass; Danbooru character tags, character LoRAs (`<lora:…>` kept with its weight) and their
+  pass gets its tags; hair tags → face; appearance tags (mature female, …) and Danbooru artist
+  tags → every pass; count/focus tags (1girl, solo, …) are stripped from every pass; Danbooru character tags, character LoRAs (`<lora:…>` kept with its weight) and their
   trigger words → face. Other LoRAs go nowhere. Tag categories come from tagcomplete's
   `tags/danbooru.csv` (read once, `_rule_sources`); `LoraCatalog` decides LoRA kind from the
   `ad_plus_face_loras` / `ad_plus_skip_loras` settings, then StabilityMatrix `.cm-info.json`
