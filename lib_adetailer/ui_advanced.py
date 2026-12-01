@@ -110,7 +110,7 @@ from PIL import Image, ImageDraw, ImageFont
 from rich import print  # noqa: A004
 
 from lib_adetailer import __version__, decider, mediapipe_predict, ultralytics_predict, style_picker_hook
-from lib_adetailer.pass_runs import passes_field, pick_base
+from lib_adetailer.pass_runs import passes_field, pick_base, record
 from lib_adetailer.args import INPAINT_BBOX_MATCH_MODES, InpaintBBoxMatchMode
 from lib_adetailer.detection.common import PredictOutput, color_for_label
 from lib_adetailer.mask import dilate_erode, mask_merge
@@ -980,7 +980,8 @@ def _process_all(detection_state: dict | None, passes_state: list | None, *args,
     Inpaint each enabled pass sequentially through img2img.
 
     With *only* (a pass index) run just that pass, ignoring its enable box, on top
-    of *last_output* when that came from this detection (else on the source), and
+    of *last_output* when that came from this detection (else on the source) with
+    that pass's previous result undone first, and
     don't save: single-pass runs are re-rolls kept via Save / Send to Immich.
     Returns ``(image, status, infotext, output_state)``; output_state is None when
     nothing ran.
@@ -1029,13 +1030,14 @@ def _process_all(detection_state: dict | None, passes_state: list | None, *args,
 
     n_passes = min(len(passes_state), N)
     if only is None:
-        base, applied = detection_state["source"], []
+        base, applied, undo = detection_state["source"], [], {}
         indices = range(n_passes)
     else:
         if not 0 <= only < n_passes:
             return None, f"\u26a0  Pass {only + 1} isn't defined; confirm passes first.", "", None
-        base, applied = pick_base(detection_state, last_output)
+        base, applied, undo = pick_base(detection_state, last_output, only)
         indices = [only]
+    rerolled = only is not None and only in undo
     on_output = only is not None and base is not detection_state["source"]
 
     working = Image.fromarray(base).copy()
@@ -1148,6 +1150,7 @@ def _process_all(detection_state: dict | None, passes_state: list | None, *args,
 
             processed = process_images(i2i)
             if processed and processed.images:
+                record(undo, i, np.array(working), np.array(processed.images[0]))
                 working = processed.images[0]
                 done += 1
                 applied.append(i + 1)
@@ -1164,8 +1167,11 @@ def _process_all(detection_state: dict | None, passes_state: list | None, *args,
     if only is None:
         status = f"\u2713  Processed {done} of {n_passes} pass(es)."
     elif done:
-        status = (f"\u2713  Ran pass {only + 1} on the {'current output' if on_output else 'original'}"
-                  " \u2014 not saved; \U0001f4be or \u2601\ufe0f to keep it.")
+        if rerolled:
+            what = f"Re-rolled pass {only + 1} (its previous result undone)"
+        else:
+            what = f"Ran pass {only + 1} on the {'current output' if on_output else 'original'}"
+        status = f"\u2713  {what} \u2014 not saved; \U0001f4be or \u2601\ufe0f to keep it."
     else:
         status = f"Pass {only + 1} did not run."
     if shared.state.interrupted:
@@ -1203,7 +1209,8 @@ def _process_all(detection_state: dict | None, passes_state: list | None, *args,
 
     if not done:
         return working if only is None else None, status, info, None
-    output_state = {"run_id": detection_state.get("run_id"), "image": np.array(working), "applied": applied}
+    output_state = {"run_id": detection_state.get("run_id"), "image": np.array(working), "applied": applied,
+                    "undo": undo}
     return working, status, info, output_state
 
 
@@ -1284,7 +1291,7 @@ def create_advanced_tab(model_mapping: dict[str, str], send_sources: list | tupl
         passes_state = gr.State(value=[])
         selection_state = gr.State(value=[])  # in-progress selection (the pass being built)
         suggest_state = gr.State(value=None)  # last "Suggest from prompt" result (Suggestion dicts)
-        output_state = gr.State(value=None)  # last output {run_id, image, applied}: base for single-pass runs
+        output_state = gr.State(value=None)  # last output {run_id, image, applied, undo}: base for single-pass re-rolls
 
         # Hidden Image bridge for paste-params
         _hidden_input = gr.Image(
