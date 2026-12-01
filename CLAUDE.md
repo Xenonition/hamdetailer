@@ -151,6 +151,16 @@ so the three flat return lists are unchanged).
 - Deciders: `keyword_suggest` (the `auto_mapping.py` clusters) or `DecisionModelDecider` over a
   System One client (`SystemOneHTTP`: `POST /v1/systemone`, the Jev wire format). Chosen by the
   `ad_plus_decider*` settings (Settings → ADetailer). A failing server falls back to keywords.
+- `apply_rules` runs after either decider (fixed routing, not learned): a suggested sub-region
+  pulls in its parent (`PARENT`: eyes/mouth/hair → face, nipples → breasts, …) and the parent
+  pass gets its tags; hair tags → face; subject tags (1girl, solo, …) and Danbooru artist tags →
+  every pass; Danbooru character tags, character LoRAs (`<lora:…>` kept with its weight) and their
+  trigger words → face. Other LoRAs go nowhere. Tag categories come from tagcomplete's
+  `tags/danbooru.csv` (read once, `_rule_sources`); `LoraCatalog` decides LoRA kind from the
+  `ad_plus_face_loras` / `ad_plus_skip_loras` settings, then StabilityMatrix `.cm-info.json`
+  Civitai tags, then the file name looked up in Danbooru (base-model words like "illustrious"
+  ignored; bare names of qualified tags count for artists only). Unknown → left out. Each
+  LoRA's verdict is a note in the Suggest status.
 - The server runs **outside Forge**: Laya needs transformers 5.x, Forge pins 4.57. With
   `ad_plus_decider_command` set (e.g. `uv run --directory C:\Projects\forge-neo-decider-lab python
   serve.py`), `decider.launcher` runs it on the first Suggest whose `GET /health` fails, waits for

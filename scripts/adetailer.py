@@ -1056,6 +1056,26 @@ def on_ui_settings():
     )
 
     shared.opts.add_option(
+        "ad_plus_face_loras",
+        shared.OptionInfo(
+            default="",
+            label="ADetailer+ LoRAs that always go in the face pass (name fragments, comma-separated)",
+            component=gr.Textbox,
+            **args,
+        ).info("for character LoRAs with no Civitai info whose name isn't a Danbooru character"),
+    )
+
+    shared.opts.add_option(
+        "ad_plus_skip_loras",
+        shared.OptionInfo(
+            default="",
+            label="ADetailer+ LoRAs never put in the face pass (name fragments, comma-separated)",
+            component=gr.Textbox,
+            **args,
+        ),
+    )
+
+    shared.opts.add_option(
         "ad_plus_decider_model",
         shared.OptionInfo(
             default="typed-decisions",

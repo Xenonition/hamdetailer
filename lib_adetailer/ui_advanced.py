@@ -99,6 +99,7 @@ from __future__ import annotations
 
 import base64
 import io
+import os
 import platform
 import uuid
 from copy import copy
@@ -900,6 +901,35 @@ def _first_gallery_image(gallery_images):
     return first[0] if isinstance(first, (list, tuple)) else first
 
 
+_TAG_CATEGORIES: dict[str, int] | None = None
+
+
+def _rule_sources():
+    """(Danbooru tag categories, LoRA catalog) for decider.apply_rules.
+
+    Categories come from the tagcomplete extension's danbooru.csv when it is installed (read once);
+    without it the character/artist rules simply find nothing.
+    """
+    global _TAG_CATEGORIES
+    from modules import paths_internal
+    from modules.shared import cmd_opts, opts
+
+    if _TAG_CATEGORIES is None:
+        csv_path = os.path.join(paths_internal.extensions_dir, "a1111-sd-webui-tagcomplete", "tags", "danbooru.csv")
+        try:
+            _TAG_CATEGORIES = decider.load_tag_categories(csv_path)
+        except OSError:
+            print(f"[-] ADetailer+: no Danbooru tag list at {csv_path}; character/artist rules off")
+            _TAG_CATEGORIES = {}
+    loras = decider.LoraCatalog(
+        [getattr(cmd_opts, "lora_dir", None), *getattr(cmd_opts, "lora_dirs", [])],
+        _TAG_CATEGORIES,
+        face=getattr(opts, "ad_plus_face_loras", "").split(","),
+        skip=getattr(opts, "ad_plus_skip_loras", "").split(","),
+    )
+    return _TAG_CATEGORIES, loras
+
+
 def _suggest(prompt: str, gallery_images, *, model_list: list[str]):
     """Returns [model_dropdown, suggest_state, suggest_status, source_prompt]."""
     from modules.shared import opts
@@ -934,6 +964,7 @@ def _suggest(prompt: str, gallery_images, *, model_list: list[str]):
             note = f"Server unreachable or failed ({_esc(e)}); used keyword rules instead. "
     if result is None:
         result = decider.keyword_suggest(prompt, model_list)
+    result = decider.apply_rules(result, prompt, model_list, *_rule_sources())
 
     models = list(dict.fromkeys(s.model for s in result.items))
     rows = "".join(
