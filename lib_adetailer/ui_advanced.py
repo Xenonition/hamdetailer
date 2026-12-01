@@ -100,6 +100,7 @@ from __future__ import annotations
 import base64
 import io
 import platform
+import uuid
 from copy import copy
 from typing import Any
 
@@ -109,6 +110,7 @@ from PIL import Image, ImageDraw, ImageFont
 from rich import print  # noqa: A004
 
 from lib_adetailer import __version__, decider, mediapipe_predict, ultralytics_predict, style_picker_hook
+from lib_adetailer.pass_runs import passes_field, pick_base
 from lib_adetailer.args import INPAINT_BBOX_MATCH_MODES, InpaintBBoxMatchMode
 from lib_adetailer.detection.common import PredictOutput, color_for_label
 from lib_adetailer.mask import dilate_erode, mask_merge
@@ -524,6 +526,9 @@ def _run_detection(
         state = {
             "source": np.array(image),
             "source_info": source_info,
+            # Identifies this detection so a single-pass run only reuses an output
+            # made from it (see pass_runs.pick_base).
+            "run_id": uuid.uuid4().hex,
             "width": image.width,
             "height": image.height,
             "data_uri": _img_to_data_uri(image),
@@ -969,9 +974,16 @@ def _fill_pass_prompts(detection_state: dict | None, passes: list | None, sugges
 #  Processing callback
 # ---------------------------------------------------------------------------
 
-def _process_all(detection_state: dict | None, passes_state: list | None, *args):
+def _process_all(detection_state: dict | None, passes_state: list | None, *args,
+                 only: int | None = None, last_output: dict | None = None):
     """
     Inpaint each enabled pass sequentially through img2img.
+
+    With *only* (a pass index) run just that pass, ignoring its enable box, on top
+    of *last_output* when that came from this detection (else on the source), and
+    don't save: single-pass runs are re-rolls kept via Save / Send to Immich.
+    Returns ``(image, status, infotext, output_state)``; output_state is None when
+    nothing ran.
 
     Passes use union-merged masks.  *args* layout (flat)::
 
@@ -990,7 +1002,7 @@ def _process_all(detection_state: dict | None, passes_state: list | None, *args)
     from modules.shared import opts
 
     if detection_state is None or not passes_state:
-        return None, "\u26a0  Run detection and confirm passes first.", ""
+        return None, "\u26a0  Run detection and confirm passes first.", "", None
 
     N = MAX_PASSES
     enables = args[0 * N : 1 * N]
@@ -1013,12 +1025,20 @@ def _process_all(detection_state: dict | None, passes_state: list | None, *args)
     style_picker_slots = args[c + 9 :]
 
     if shared.sd_model is None:
-        return None, "\u26a0  No Stable Diffusion model loaded.", ""
+        return None, "\u26a0  No Stable Diffusion model loaded.", "", None
 
-    source = Image.fromarray(detection_state["source"])
     n_passes = min(len(passes_state), N)
+    if only is None:
+        base, applied = detection_state["source"], []
+        indices = range(n_passes)
+    else:
+        if not 0 <= only < n_passes:
+            return None, f"\u26a0  Pass {only + 1} isn't defined; confirm passes first.", "", None
+        base, applied = pick_base(detection_state, last_output)
+        indices = [only]
+    on_output = only is not None and base is not detection_state["source"]
 
-    working = source.copy()
+    working = Image.fromarray(base).copy()
     done = 0
     failures: list[str] = []
     # Save into img2img samples folder (respecting outdir_samples override)
@@ -1033,8 +1053,8 @@ def _process_all(detection_state: dict | None, passes_state: list | None, *args)
         or outpath
     )
 
-    for i in range(n_passes):
-        if not enables[i]:
+    for i in indices:
+        if only is None and not enables[i]:
             continue
         if shared.state.interrupted:
             break
@@ -1130,6 +1150,7 @@ def _process_all(detection_state: dict | None, passes_state: list | None, *args)
             if processed and processed.images:
                 working = processed.images[0]
                 done += 1
+                applied.append(i + 1)
         except Exception as e:
             print(f"[-] ADetailer+: Error on pass {i + 1}: {e}")
             failures.append(f"pass {i + 1}: {e}")
@@ -1140,40 +1161,50 @@ def _process_all(detection_state: dict | None, passes_state: list | None, *args)
             except Exception:
                 pass
 
-    status = f"\u2713  Processed {done} of {n_passes} pass(es)."
+    if only is None:
+        status = f"\u2713  Processed {done} of {n_passes} pass(es)."
+    elif done:
+        status = (f"\u2713  Ran pass {only + 1} on the {'current output' if on_output else 'original'}"
+                  " \u2014 not saved; \U0001f4be or \u2601\ufe0f to keep it.")
+    else:
+        status = f"Pass {only + 1} did not run."
     if shared.state.interrupted:
         status += " (interrupted)"
     if failures:
         status += " \u26a0 Failed: " + "; ".join(failures)
 
-    # Save final composited image into img2img output folder
+    # Save final composited image into img2img output folder (Process All only)
     info = ""
     if done > 0 and working is not None:
         try:
             adp_info = (
                 "ADetailer+ "
-                f"v{__version__}, passes: {done}/{n_passes}, "
+                f"v{__version__}, passes: {passes_field(applied)}, "
                 f"size: {width}x{height}, sampler: {sampler}, "
                 f"scheduler: {scheduler}, steps: {steps}, cfg: {cfg}, "
                 f"bbox_match: {bbox_match}"
             )
             info = _merge_infotext(detection_state.get("source_info", ""), adp_info)
-            saved_path, _ = images.save_image(
-                image=working,
-                path=outpath,
-                basename="",
-                seed=-1,
-                prompt="",
-                extension=opts.samples_format,
-                info=info,
-                p=None,
-                suffix="-ad-plus",
-            )
-            print(f"[ADetailer+] Saved: {saved_path}")
+            if only is None:
+                saved_path, _ = images.save_image(
+                    image=working,
+                    path=outpath,
+                    basename="",
+                    seed=-1,
+                    prompt="",
+                    extension=opts.samples_format,
+                    info=info,
+                    p=None,
+                    suffix="-ad-plus",
+                )
+                print(f"[ADetailer+] Saved: {saved_path}")
         except Exception as e:
             print(f"[-] ADetailer+: Failed to save output image: {e}")
 
-    return working, status, info
+    if not done:
+        return working if only is None else None, status, info, None
+    output_state = {"run_id": detection_state.get("run_id"), "image": np.array(working), "applied": applied}
+    return working, status, info, output_state
 
 
 # ---------------------------------------------------------------------------
@@ -1253,6 +1284,7 @@ def create_advanced_tab(model_mapping: dict[str, str], send_sources: list | tupl
         passes_state = gr.State(value=[])
         selection_state = gr.State(value=[])  # in-progress selection (the pass being built)
         suggest_state = gr.State(value=None)  # last "Suggest from prompt" result (Suggestion dicts)
+        output_state = gr.State(value=None)  # last output {run_id, image, applied}: base for single-pass runs
 
         # Hidden Image bridge for paste-params
         _hidden_input = gr.Image(
@@ -1480,6 +1512,7 @@ def create_advanced_tab(model_mapping: dict[str, str], send_sources: list | tupl
                         det_denoises: list[gr.Slider] = []
                         det_mask_blurs: list[gr.Slider] = []
                         det_dilates: list[gr.Slider] = []
+                        det_run_btns: list[gr.Button] = []
 
                         for i in range(MAX_PASSES):
                             with InputAccordion(
@@ -1518,6 +1551,12 @@ def create_advanced_tab(model_mapping: dict[str, str], send_sources: list | tupl
                                                 maximum=128, step=4, value=4,
                                                 elem_id=f"ad_adv_det_{i}_dil",
                                             )
+                                        run_btn = gr.Button(
+                                            "\u25b6 Run this pass",
+                                            size="sm",
+                                            elem_id=f"ad_adv_det_{i}_run",
+                                        )
+                                        det_run_btns.append(run_btn)
                                     with gr.Column(scale=1):
                                         mprev = gr.Image(
                                             label="Mask",
@@ -1754,10 +1793,15 @@ def create_advanced_tab(model_mapping: dict[str, str], send_sources: list | tupl
 
         # -- Processing -------------------------------------------------
 
-        def _process_and_wrap(det_state, passes, *args):
-            result_img, status, info = _process_all(det_state, passes, *args)
+        def _process_and_wrap(det_state, passes, *args, only=None, last_output=None):
+            result_img, status, info, out = _process_all(
+                det_state, passes, *args, only=only, last_output=last_output)
+            html = f"<p>{status}</p>" if status else ""
+            if only is not None and result_img is None:
+                # Single pass didn't run: keep the current output on screen.
+                return gr.update(), html, gr.update(), gr.update()
             gallery_val = [result_img] if result_img is not None else []
-            return gallery_val, f"<p>{status}</p>" if status else "", info
+            return gallery_val, html, info, out
 
         process_inputs = (
             [detection_state, passes_state]
@@ -1788,7 +1832,7 @@ def create_advanced_tab(model_mapping: dict[str, str], send_sources: list | tupl
         ).then(
             fn=_process_and_wrap,
             inputs=process_inputs,
-            outputs=[output_gallery, html_log, output_info],
+            outputs=[output_gallery, html_log, output_info, output_state],
         ).then(
             fn=lambda: gr.update(value="Process All Passes", interactive=True),
             inputs=None,
@@ -1798,6 +1842,24 @@ def create_advanced_tab(model_mapping: dict[str, str], send_sources: list | tupl
             inputs=None,
             outputs=result_tabs,
         )
+
+        # -- Single-pass run buttons ------------------------------------
+
+        def _make_single(idx):
+            def _single(last_output, det_state, passes, *args):
+                return _process_and_wrap(det_state, passes, *args, only=idx, last_output=last_output)
+            return _single
+
+        for idx, run_btn in enumerate(det_run_btns):
+            run_btn.click(
+                fn=_make_single(idx),
+                inputs=[output_state] + process_inputs,
+                outputs=[output_gallery, html_log, output_info, output_state],
+            ).then(
+                fn=lambda: gr.update(selected="output_tab"),
+                inputs=None,
+                outputs=result_tabs,
+            )
 
         # -- Save button ------------------------------------------------
 
